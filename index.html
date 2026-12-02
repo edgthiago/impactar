@@ -35,12 +35,15 @@
   .badge.aberta { background:var(--aberta); } .badge.fechada { background:var(--fechada); } .badge.finalizada { background:var(--finalizada); }
   .actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
   details { margin-top:8px; font-size:.85rem; color:var(--mut); }
+  #login { max-width:340px; margin:60px auto; background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:20px; display:grid; gap:10px; }
+  #erro { color:#dc2626; font-size:.85rem; }
   .empty { text-align:center; color:var(--mut); padding:30px; }
 </style>
 </head>
 <body>
-<header><h1>Controle de Vagas</h1></header>
-<main>
+<header style="display:flex;justify-content:space-between;align-items:center"><h1>Controle de Vagas</h1><button class="sec" id="sair" hidden>Sair</button></header>
+<form id="login" hidden><strong>Entrar</strong><input id="email" type="email" placeholder="E-mail" required><input id="senha" type="password" placeholder="Senha" required><button>Entrar</button><div id="erro"></div></form>
+<main id="app" hidden>
   <div class="cards" id="stats"></div>
 
   <form id="form">
@@ -61,29 +64,39 @@
   <div id="lista"></div>
 </main>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-const KEY = 'impactar_vagas_v1';
+// Preencha com os dados do seu projeto Supabase (Project Settings > API).
+// A chave "publishable/anon" é pública por design; a segurança vem do login + RLS.
+const SUPABASE_URL = 'COLE_AQUI_A_URL_DO_PROJETO';
+const SUPABASE_KEY = 'COLE_AQUI_A_CHAVE_PUBLISHABLE';
+
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const STATUS = { aberta:'Aberta', fechada:'Fechada', finalizada:'Finalizada' };
-let vagas = JSON.parse(localStorage.getItem(KEY) || '[]');
+let vagas = [];
 let filtro = 'todas';
 
 const $ = id => document.getElementById(id);
-const save = () => localStorage.setItem(KEY, JSON.stringify(vagas));
 const fmt = iso => new Date(iso).toLocaleString('pt-BR');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-function mudarStatus(id, novo) {
-  const v = vagas.find(x => x.id === id);
-  if (!v || v.status === novo) return;
-  v.status = novo;
-  v.historico.push({ status: novo, em: new Date().toISOString() });
-  save(); render();
+async function carregar() {
+  const { data, error } = await db.from('vagas').select('*').order('criada_em', { ascending:false });
+  if (error) { alert('Erro ao carregar: ' + error.message); return; }
+  vagas = data; render();
 }
 
-function remover(id) {
+async function mudarStatus(id, novo) {
+  const { error } = await db.from('vagas').update({ status: novo }).eq('id', id);
+  if (error) return alert('Erro: ' + error.message);
+  carregar();
+}
+
+async function remover(id) {
   if (!confirm('Excluir esta vaga definitivamente?')) return;
-  vagas = vagas.filter(x => x.id !== id);
-  save(); render();
+  const { error } = await db.from('vagas').delete().eq('id', id);
+  if (error) return alert('Erro: ' + error.message);
+  carregar();
 }
 
 function render() {
@@ -95,14 +108,13 @@ function render() {
 
   const q = $('busca').value.trim().toLowerCase();
   const itens = vagas.filter(v => (filtro==='todas' || v.status===filtro) &&
-    (!q || [v.titulo, v.setor, v.resp].join(' ').toLowerCase().includes(q)))
-    .sort((a,b) => b.criada.localeCompare(a.criada));
+    (!q || [v.titulo, v.setor, v.resp].join(' ').toLowerCase().includes(q)));
 
   $('lista').innerHTML = itens.length ? itens.map(v => `
     <div class="vaga ${v.status}">
       <h3>${esc(v.titulo)}<span class="badge ${v.status}">${STATUS[v.status]}</span></h3>
-      <div class="meta">${esc(v.setor) || 'Sem setor'} · ${v.qtd} vaga(s) · Resp.: ${esc(v.resp) || '—'} · Aberta em ${fmt(v.criada)}</div>
-      ${v.desc ? `<p>${esc(v.desc)}</p>` : ''}
+      <div class="meta">${esc(v.setor) || 'Sem setor'} · ${v.qtd} vaga(s) · Resp.: ${esc(v.resp) || '—'} · Aberta em ${fmt(v.criada_em)}</div>
+      ${v.descricao ? `<p>${esc(v.descricao)}</p>` : ''}
       <div class="actions">
         ${Object.keys(STATUS).filter(s => s !== v.status).map(s => `<button class="sec" onclick="mudarStatus('${v.id}','${s}')">Marcar como ${STATUS[s].toLowerCase()}</button>`).join('')}
         <button class="danger" onclick="remover('${v.id}')">Excluir</button>
@@ -113,15 +125,14 @@ function render() {
     </div>`).join('') : '<div class="empty">Nenhuma vaga encontrada.</div>';
 }
 
-$('form').onsubmit = e => {
+$('form').onsubmit = async e => {
   e.preventDefault();
-  const agora = new Date().toISOString();
-  vagas.push({
-    id: crypto.randomUUID(), titulo: $('titulo').value.trim(), setor: $('setor').value.trim(),
-    qtd: Math.max(1, +$('qtd').value || 1), resp: $('resp').value.trim(), desc: $('desc').value.trim(),
-    status: 'aberta', criada: agora, historico: [{ status: 'aberta', em: agora }]
+  const { error } = await db.from('vagas').insert({
+    titulo: $('titulo').value.trim(), setor: $('setor').value.trim(),
+    qtd: Math.max(1, +$('qtd').value || 1), resp: $('resp').value.trim(), descricao: $('desc').value.trim()
   });
-  save(); e.target.reset(); $('qtd').value = 1; render();
+  if (error) return alert('Erro: ' + error.message);
+  e.target.reset(); $('qtd').value = 1; carregar();
 };
 
 $('busca').oninput = render;
@@ -129,14 +140,27 @@ $('busca').oninput = render;
 $('csv').onclick = () => {
   const cell = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const linhas = [['Título','Setor','Qtd','Responsável','Status','Aberta em','Última alteração','Descrição'].map(cell).join(';')]
-    .concat(vagas.map(v => [v.titulo, v.setor, v.qtd, v.resp, STATUS[v.status], fmt(v.criada),
-      fmt(v.historico[v.historico.length-1].em), v.desc].map(cell).join(';')));
-  const blob = new Blob(['﻿' + linhas.join('\n')], { type:'text/csv;charset=utf-8' });
+    .concat(vagas.map(v => [v.titulo, v.setor, v.qtd, v.resp, STATUS[v.status], fmt(v.criada_em),
+      fmt(v.historico[v.historico.length-1].em), v.descricao].map(cell).join(';')));
+  const blob = new Blob(['\ufeff' + linhas.join('\n')], { type:'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = 'vagas.csv'; a.click();
 };
 
-render();
+// Login
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const { error } = await db.auth.signInWithPassword({ email: $('email').value, password: $('senha').value });
+  $('erro').textContent = error ? 'E-mail ou senha inválidos.' : '';
+};
+$('sair').onclick = () => db.auth.signOut();
+
+function sessao(logado) {
+  $('login').hidden = logado; $('app').hidden = !logado; $('sair').hidden = !logado;
+  if (logado) carregar(); else vagas = [];
+}
+db.auth.onAuthStateChange((_ev, s) => sessao(!!s));
+db.auth.getSession().then(({ data }) => sessao(!!data.session));
 </script>
 </body>
 </html>
